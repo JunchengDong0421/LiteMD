@@ -51,8 +51,8 @@ go build -trimpath -ldflags="-H=windowsgui -s -w" -o LiteMD.exe .
 ## 云端编译与发版（GitHub Actions）
 
 已配置 [`.github/workflows/build.yml`](.github/workflows/build.yml)：
-- 每次推送到 `main` 分支、提 PR 或在 Actions 页面手动点击 **Run workflow**，都会在 `windows-latest` 上自动构建并上传 `LiteMD.exe` 与 `md-reader.html` 构建产物。
-- 推送 `v*` 标签（例如 `git tag v1.0.0 && git push origin v1.0.0`）时，自动创建 **GitHub Release** 并附上 `LiteMD.exe`、`md-reader.html` 及 `SHA256SUMS.txt`。
+- 每次推送到 `main` 分支或在 Actions 页面手动点击 **Run workflow**，都会在 `windows-latest` 上自动编译并更新 **`latest` Release**，直接附上最新的 `LiteMD.exe`、`md-reader.html` 与 `SHA256SUMS.txt` 供一键下载。
+- 推送 `v*` 标签（例如 `git tag v1.0.0 && git push origin v1.0.0`）时，自动创建独立版本号的正式 **GitHub Release** 并自动生成更新日志。
 
 ## License
 
