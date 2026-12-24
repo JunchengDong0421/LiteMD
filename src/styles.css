@@ -327,8 +327,24 @@ math { font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", serif;
   .sidebar { position: fixed; top: 44px; bottom: 26px; left: 0; z-index: 20; box-shadow: var(--shadow); }
 }
 @media print {
-  .topbar, .media-viewer, .stale-banner, .sidebar, .editor-pane, .splitter, .statusbar, .code-copy, .mermaid-bar { display: none !important; }
-  html, body, .app, .workspace, .main-area, .preview-pane { height: auto !important; overflow: visible !important; }
+  * { box-shadow: none !important; text-shadow: none !important; transition: none !important; backdrop-filter: none !important; }
+  :root, [data-theme="dark"], [data-theme="sepia"] {
+    --bg: #ffffff; --bg-alt: #f6f8fa; --bg-elev: #ffffff; --fg: #111111; --fg-muted: #555555;
+    --border: #d0d7de; --code-bg: #f6f8fa; --quote-border: #b0b8c1;
+  }
+  .topbar, .media-viewer, .stale-banner, .sidebar, .editor-pane, .splitter, .statusbar,
+  .code-copy, .mermaid-bar, .drop-overlay, .toast, .ctx-menu { display: none !important; }
+  html, body, .app, .workspace, .main-area, .preview-pane {
+    display: block !important; position: static !important; width: auto !important;
+    height: auto !important; min-height: 0 !important; overflow: visible !important;
+    background: #ffffff !important; color: #111111 !important;
+  }
   .preview-pane { padding: 0 !important; }
-  .markdown-body { max-width: 100% !important; }
+  .markdown-body { max-width: 100% !important; font-size: 13.5px !important; line-height: 1.65 !important; }
+  .table-wrap, .code-block, .mermaid-box, .mermaid-svg-wrap, .svg-block, .math-block { overflow: visible !important; }
+  .code-block pre { white-space: pre-wrap !important; word-break: break-word !important; overflow: visible !important; }
+  .markdown-body tr:nth-child(even) td { background: #fafafa !important; }
+  .markdown-body thead { display: table-header-group; }
+  .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 { break-after: avoid; page-break-after: avoid; }
+  .markdown-body tr, .markdown-body img, .markdown-body svg, .mermaid-box, .callout, blockquote { break-inside: avoid; page-break-inside: avoid; }
 }
