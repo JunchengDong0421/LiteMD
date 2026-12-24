@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="auto">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LiteMD - 轻量离线 Markdown 阅读器</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232684ff'/%3E%3Cstop offset='100%25' stop-color='%230b4bd4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='3' y='3' width='58' height='58' rx='14' fill='url(%23g)'/%3E%3Cpath d='M15 42V22l9.5 12L34 22v20M46 22v19m-6.5-6.5L46 41l6.5-6.5' fill='none' stroke='%23fff' stroke-width='5.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>/*__INLINE_CSS__*/</style>
+</head>
+<body>
+<div id="app" class="app mode-read">
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="btnSidebar" class="icon-btn" title="切换侧边栏 (Ctrl+B)" aria-label="切换侧边栏">☰</button>
+      <span class="brand">LiteMD</span>
+      <span id="docTitle" class="doc-title" title="当前文档">欢迎使用.md</span>
+      <span id="dirtyDot" class="dirty-dot hidden" title="有未保存修改">●</span>
+    </div>
+    <div class="topbar-center">
+      <div class="seg-group" role="group" aria-label="视图模式">
+        <button class="seg-btn active" data-mode="read" title="阅读模式 (Ctrl+1)">阅读</button>
+        <button class="seg-btn" data-mode="split" title="双栏编辑预览 (Ctrl+2)">双栏</button>
+        <button class="seg-btn" data-mode="edit" title="纯编辑模式 (Ctrl+3)">编辑</button>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <button id="btnOpenFile" class="btn" title="打开本地 Markdown 文件 (Ctrl+O)">打开文件</button>
+      <button id="btnOpenDir" class="btn" title="打开本地文件夹">文件夹</button>
+      <button id="btnSave" class="btn hidden" title="保存修改 (Ctrl+S)">保存</button>
+      <button id="btnWatch" class="btn toggle-btn" title="监测文件变更并自动刷新">自动刷新: 关</button>
+      <button id="btnFontDown" class="icon-btn" title="缩小字号">A-</button>
+      <button id="btnFontUp" class="icon-btn" title="放大字号">A+</button>
+      <button id="btnWidth" class="icon-btn" title="切换阅读宽度">↔</button>
+      <button id="btnTheme" class="icon-btn" title="切换主题 (亮/暗/护眼)">◐</button>
+      <button id="btnPrint" class="icon-btn" title="打印 / 导出 PDF (Ctrl+P)">⎙</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-tabs">
+        <button class="tab-btn active" data-tab="toc">大纲</button>
+        <button class="tab-btn" data-tab="files">文件</button>
+        <button class="tab-btn" data-tab="recent">最近</button>
+      </div>
+      <div id="panelToc" class="sidebar-panel active">
+        <div id="tocEmpty" class="muted-tip">当前文档暂无标题</div>
+        <nav id="tocList" class="toc-list"></nav>
+      </div>
+      <div id="panelFiles" class="sidebar-panel">
+        <input id="fileFilter" class="filter-input" type="search" placeholder="筛选 .md 文件...">
+        <div id="fileEmpty" class="muted-tip">点击顶部「文件夹」或拖入文件夹查看目录</div>
+        <div id="fileTree" class="file-tree"></div>
+      </div>
+      <div id="panelRecent" class="sidebar-panel">
+        <div id="recentEmpty" class="muted-tip">暂无最近打开记录（最多保留最近 5 个文件）</div>
+        <div id="recentList" class="recent-list"></div>
+        <button id="btnClearRecent" class="recent-clear hidden" type="button">清空历史</button>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <section id="editorPane" class="editor-pane">
+        <textarea id="editor" spellcheck="false" placeholder="在此输入 Markdown..."></textarea>
+      </section>
+      <div id="splitter" class="splitter" title="拖动调整宽比例"></div>
+      <section id="previewPane" class="preview-pane">
+        <div id="staleBanner" class="stale-banner hidden">
+          <span id="staleMsg">检测到文件已在外部修改，浏览器安全限制无法自动重读</span>
+          <div class="stale-actions">
+            <button id="btnStaleReload" class="btn" type="button">重新选择打开</button>
+            <button id="btnStaleClose" class="icon-btn" type="button" aria-label="关闭">✕</button>
+          </div>
+        </div>
+        <article id="preview" class="markdown-body"></article>
+      </section>
+    </main>
+  </div>
+
+  <footer class="statusbar">
+    <div class="status-left">
+      <span id="statusFile">内置示例</span>
+      <span id="statusWatch" class="status-pill hidden">监听中</span>
+    </div>
+    <div class="status-right">
+      <span id="statusStats">0 字 · 0 行 · 预计 1 分钟</span>
+    </div>
+  </footer>
+</div>
+
+<div id="dropOverlay" class="drop-overlay hidden">
+  <div class="drop-box">松开以打开 Markdown 文件或文件夹</div>
+</div>
+<div id="mediaViewer" class="media-viewer hidden" role="dialog" aria-modal="true" aria-label="图片与 SVG 缩放查看">
+  <div class="media-toolbar">
+    <span id="mediaTitle" class="media-title">预览</span>
+    <div class="media-controls">
+      <button id="btnZoomOut" class="btn" type="button" title="缩小 (-)">−</button>
+      <button id="btnZoomReset" class="btn" type="button" title="重置 100% (0)">100%</button>
+      <button id="btnZoomIn" class="btn" type="button" title="放大 (+)">+</button>
+      <button id="btnZoomFit" class="btn" type="button" title="适应窗口">适应</button>
+      <button id="btnMediaClose" class="icon-btn" type="button" title="关闭 (Esc)" aria-label="关闭">✕</button>
+    </div>
+  </div>
+  <div id="mediaStage" class="media-stage">
+    <div id="mediaContent" class="media-content"></div>
+  </div>
+</div>
+<div id="ctxMenu" class="ctx-menu hidden" role="menu"></div>
+<div id="toast" class="toast hidden"></div>
+<input id="fileInput" type="file" accept=".md,.markdown,.mdown,.mkd,.txt,text/markdown,text/plain" hidden>
+<input id="dirInput" type="file" webkitdirectory multiple hidden>
+
+<script>/*__INLINE_JS__*/</script>
+</body>
+</html>
