@@ -248,13 +248,20 @@ func TestRenameTrackingByFileID(t *testing.T) {
 	}
 	defer b2.Close()
 
+	sameFilePath := func(a, b string) bool {
+		t.Helper()
+		sa, err1 := os.Stat(a)
+		sb, err2 := os.Stat(b)
+		return err1 == nil && err2 == nil && os.SameFile(sa, sb)
+	}
+
 	r = doReq(b2, http.MethodGet, "api/recent", nil)
 	var rec []recentItem
 	if err := json.UnmarshalRead(r.Body, &rec); err != nil {
 		t.Fatalf("decode recent: %v", err)
 	}
 	r.Body.Close()
-	if len(rec) != 1 || rec[0].Name != "final_v2.md" || !strings.EqualFold(rec[0].Path, renamedPath) || rec[0].Missing {
+	if len(rec) != 1 || rec[0].Name != "final_v2.md" || !sameFilePath(rec[0].Path, renamedPath) || rec[0].Missing {
 		t.Fatalf("recent after closed rename = %+v, want final_v2.md", rec)
 	}
 
@@ -264,7 +271,7 @@ func TestRenameTrackingByFileID(t *testing.T) {
 		t.Fatalf("decode session: %v", err)
 	}
 	r.Body.Close()
-	if sess.ActiveName != "final_v2.md" || !strings.EqualFold(sess.ActivePath, renamedPath) {
+	if sess.ActiveName != "final_v2.md" || !sameFilePath(sess.ActivePath, renamedPath) {
 		t.Fatalf("session after closed rename = %+v, want final_v2.md", sess)
 	}
 
