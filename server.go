@@ -40,14 +40,17 @@ var (
 )
 
 type recentItem struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	Content   string `json:"content,omitempty"`
-	IsDisk    bool   `json:"isDisk,omitzero"`
-	Size      int    `json:"size"`
-	OpenedAt  int64  `json:"openedAt"`
-	ScrollTop int    `json:"scrollTop"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Path         string `json:"path"`
+	Content      string `json:"content,omitempty"`
+	IsDisk       bool   `json:"isDisk,omitzero"`
+	VolumeSerial uint32 `json:"volumeSerial,omitzero"`
+	FileIndex    uint64 `json:"fileIndex,omitzero"`
+	Missing      bool   `json:"missing,omitzero"`
+	Size         int    `json:"size"`
+	OpenedAt     int64  `json:"openedAt"`
+	ScrollTop    int    `json:"scrollTop"`
 }
 
 type sessionState struct {
@@ -55,6 +58,8 @@ type sessionState struct {
 	ActiveName    string `json:"activeName,omitempty"`
 	ActiveIsDisk  bool   `json:"activeIsDisk,omitzero"`
 	ActiveContent string `json:"activeContent,omitempty"`
+	VolumeSerial  uint32 `json:"volumeSerial,omitzero"`
+	FileIndex     uint64 `json:"fileIndex,omitzero"`
 	Mode          string `json:"mode,omitempty"`
 	Watching      *bool  `json:"watching,omitempty"`
 	ScrollTop     int    `json:"scrollTop,omitzero"`
@@ -70,6 +75,8 @@ type backend struct {
 	ownerHWND   atomic.Uintptr
 	recentMu    sync.Mutex
 	sessionMu   sync.Mutex
+	trackedMu   sync.Mutex
+	tracked     map[string]fileIdentity
 }
 
 func startBackend(dataRoot string) (*backend, error) {
@@ -94,6 +101,7 @@ func startBackend(dataRoot string) (*backend, error) {
 		htmlBody:    htmlBody,
 		recentPath:  filepath.Join(dataRoot, "recent.json"),
 		sessionPath: filepath.Join(dataRoot, "session.json"),
+		tracked:     make(map[string]fileIdentity),
 	}
 
 	mux := http.NewServeMux()
@@ -177,13 +185,133 @@ func (b *backend) handleIndex(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(b.htmlBody)
 }
 
+func (b *backend) rememberFileID(p string, id fileIdentity) {
+	if p == "" || id.FileIndex == 0 {
+		return
+	}
+	b.trackedMu.Lock()
+	b.tracked[strings.ToLower(p)] = id
+	b.trackedMu.Unlock()
+}
+
+func (b *backend) lookupTrackedID(p string) (fileIdentity, bool) {
+	key := strings.ToLower(p)
+	b.trackedMu.Lock()
+	id, ok := b.tracked[key]
+	b.trackedMu.Unlock()
+	if ok && id.FileIndex != 0 {
+		return id, true
+	}
+	b.recentMu.Lock()
+	items := b.readRecentLocked()
+	b.recentMu.Unlock()
+	for _, it := range items {
+		if strings.EqualFold(it.Path, p) && it.FileIndex != 0 {
+			return fileIdentity{VolumeSerial: it.VolumeSerial, FileIndex: it.FileIndex}, true
+		}
+	}
+	b.sessionMu.Lock()
+	raw, err := os.ReadFile(b.sessionPath)
+	b.sessionMu.Unlock()
+	if err == nil {
+		var st sessionState
+		if json.Unmarshal(raw, &st) == nil && strings.EqualFold(st.ActivePath, p) && st.FileIndex != 0 {
+			return fileIdentity{VolumeSerial: st.VolumeSerial, FileIndex: st.FileIndex}, true
+		}
+	}
+	return fileIdentity{}, false
+}
+
+func (b *backend) tryRelocate(p string) (string, fileIdentity, bool) {
+	id, ok := b.lookupTrackedID(p)
+	if !ok {
+		return "", fileIdentity{}, false
+	}
+	newPath, ok := resolvePathByFileID(p, id.VolumeSerial, id.FileIndex)
+	if !ok || strings.EqualFold(newPath, p) {
+		return "", fileIdentity{}, false
+	}
+	if _, err := os.Stat(newPath); err != nil {
+		return "", fileIdentity{}, false
+	}
+	b.reconcileRename(p, newPath, id)
+	return newPath, id, true
+}
+
+func (b *backend) reconcileRename(oldPath, newPath string, id fileIdentity) {
+	b.trackedMu.Lock()
+	delete(b.tracked, strings.ToLower(oldPath))
+	if id.FileIndex != 0 {
+		b.tracked[strings.ToLower(newPath)] = id
+	}
+	b.trackedMu.Unlock()
+
+	newName := filepath.Base(newPath)
+
+	b.recentMu.Lock()
+	items := b.readRecentLocked()
+	changed := false
+	for i := range items {
+		if strings.EqualFold(items[i].Path, oldPath) || (id.FileIndex != 0 && items[i].FileIndex == id.FileIndex && items[i].VolumeSerial == id.VolumeSerial) {
+			items[i].ID = newPath
+			items[i].Path = newPath
+			items[i].Name = newName
+			items[i].Missing = false
+			if id.FileIndex != 0 {
+				items[i].VolumeSerial = id.VolumeSerial
+				items[i].FileIndex = id.FileIndex
+			}
+			changed = true
+		}
+	}
+	if changed {
+		dedup := make([]recentItem, 0, len(items))
+		seen := make(map[string]bool, len(items))
+		for _, it := range items {
+			k := strings.ToLower(cmp.Or(it.ID, it.Path))
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			dedup = append(dedup, it)
+		}
+		b.writeRecentLocked(dedup)
+	}
+	b.recentMu.Unlock()
+
+	b.sessionMu.Lock()
+	if raw, err := os.ReadFile(b.sessionPath); err == nil {
+		var st sessionState
+		if json.Unmarshal(raw, &st) == nil && (strings.EqualFold(st.ActivePath, oldPath) || (id.FileIndex != 0 && st.FileIndex == id.FileIndex && st.VolumeSerial == id.VolumeSerial)) {
+			st.ActivePath = newPath
+			st.ActiveName = newName
+			if id.FileIndex != 0 {
+				st.VolumeSerial = id.VolumeSerial
+				st.FileIndex = id.FileIndex
+			}
+			if data, err := json.Marshal(st); err == nil {
+				_ = os.WriteFile(b.sessionPath, data, 0o644)
+			}
+		}
+	}
+	b.sessionMu.Unlock()
+}
+
 func (b *backend) handleOpen(w http.ResponseWriter, r *http.Request) {
 	p, err := resolveLocalPath(r.URL.Query().Get("path"), r.URL.Query().Get("base"))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	renamed := false
 	st, err := os.Stat(p)
+	if err != nil {
+		if newPath, _, ok := b.tryRelocate(p); ok {
+			p = newPath
+			renamed = true
+			st, err = os.Stat(p)
+		}
+	}
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "路径不存在: " + p})
 		return
@@ -199,13 +327,19 @@ func (b *backend) handleOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	fid, hasID := getFileIdentity(p)
+	if hasID {
+		b.rememberFileID(p, fid)
+	}
 	b.upsertRecent(recentItem{
-		ID:       p,
-		Name:     filepath.Base(p),
-		Path:     p,
-		IsDisk:   true,
-		Size:     len(raw),
-		OpenedAt: time.Now().UnixMilli(),
+		ID:           p,
+		Name:         filepath.Base(p),
+		Path:         p,
+		IsDisk:       true,
+		VolumeSerial: fid.VolumeSerial,
+		FileIndex:    fid.FileIndex,
+		Size:         len(raw),
+		OpenedAt:     time.Now().UnixMilli(),
 	}, true)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"kind":    "file",
@@ -214,6 +348,7 @@ func (b *backend) handleOpen(w http.ResponseWriter, r *http.Request) {
 		"content": string(raw),
 		"mtime":   st.ModTime().UnixMilli(),
 		"size":    st.Size(),
+		"renamed": renamed,
 	})
 }
 
@@ -254,11 +389,23 @@ func (b *backend) handleStat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st, err := os.Stat(p)
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+	if err == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"mtime": st.ModTime().UnixMilli(), "size": st.Size()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"mtime": st.ModTime().UnixMilli(), "size": st.Size()})
+	if newPath, _, ok := b.tryRelocate(p); ok {
+		if st2, err2 := os.Stat(newPath); err2 == nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"renamed": true,
+				"path":    newPath,
+				"name":    filepath.Base(newPath),
+				"mtime":   st2.ModTime().UnixMilli(),
+				"size":    st2.Size(),
+			})
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "missing": true})
 }
 
 func (b *backend) handleAsset(w http.ResponseWriter, r *http.Request) {
@@ -297,6 +444,13 @@ func (b *backend) handleSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	renamed := false
+	if _, err := os.Stat(p); err != nil {
+		if newPath, _, ok := b.tryRelocate(p); ok {
+			p = newPath
+			renamed = true
+		}
+	}
 	if err := os.WriteFile(p, []byte(req.Content), 0o644); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -306,7 +460,17 @@ func (b *backend) handleSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mtime": st.ModTime().UnixMilli(), "size": st.Size()})
+	if fid, ok := getFileIdentity(p); ok {
+		b.rememberFileID(p, fid)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"renamed": renamed,
+		"path":    p,
+		"name":    filepath.Base(p),
+		"mtime":   st.ModTime().UnixMilli(),
+		"size":    st.Size(),
+	})
 }
 
 func (b *backend) readRecentLocked() []recentItem {
@@ -333,6 +497,50 @@ func (b *backend) writeRecentLocked(items []recentItem) {
 func (b *backend) handleRecentGet(w http.ResponseWriter, _ *http.Request) {
 	b.recentMu.Lock()
 	items := b.readRecentLocked()
+	dirty := false
+	for i := range items {
+		it := &items[i]
+		if !it.IsDisk || it.Path == "" {
+			continue
+		}
+		if _, err := os.Stat(it.Path); err == nil {
+			if it.Missing {
+				it.Missing = false
+				dirty = true
+			}
+			if it.FileIndex == 0 {
+				if fid, ok := getFileIdentity(it.Path); ok {
+					it.VolumeSerial = fid.VolumeSerial
+					it.FileIndex = fid.FileIndex
+					b.rememberFileID(it.Path, fid)
+					dirty = true
+				}
+			} else {
+				b.rememberFileID(it.Path, fileIdentity{VolumeSerial: it.VolumeSerial, FileIndex: it.FileIndex})
+			}
+			continue
+		}
+		if it.FileIndex != 0 {
+			if newPath, ok := resolvePathByFileID(it.Path, it.VolumeSerial, it.FileIndex); ok {
+				if _, err := os.Stat(newPath); err == nil {
+					it.ID = newPath
+					it.Path = newPath
+					it.Name = filepath.Base(newPath)
+					it.Missing = false
+					b.rememberFileID(newPath, fileIdentity{VolumeSerial: it.VolumeSerial, FileIndex: it.FileIndex})
+					dirty = true
+					continue
+				}
+			}
+		}
+		if !it.Missing {
+			it.Missing = true
+			dirty = true
+		}
+	}
+	if dirty {
+		b.writeRecentLocked(items)
+	}
 	b.recentMu.Unlock()
 	writeJSON(w, http.StatusOK, items)
 }
@@ -380,7 +588,7 @@ func (b *backend) handleRecentPost(w http.ResponseWriter, r *http.Request) {
 
 	key := cmp.Or(req.ID, req.Path)
 	if req.Action == "add" && key != "" {
-		items := b.upsertRecent(recentItem{
+		item := recentItem{
 			ID:        key,
 			Name:      cmp.Or(req.Name, filepath.Base(key)),
 			Path:      cmp.Or(req.Path, key),
@@ -389,7 +597,15 @@ func (b *backend) handleRecentPost(w http.ResponseWriter, r *http.Request) {
 			Size:      req.Size,
 			OpenedAt:  time.Now().UnixMilli(),
 			ScrollTop: req.ScrollTop,
-		}, false)
+		}
+		if item.IsDisk {
+			if fid, ok := getFileIdentity(item.Path); ok {
+				item.VolumeSerial = fid.VolumeSerial
+				item.FileIndex = fid.FileIndex
+				b.rememberFileID(item.Path, fid)
+			}
+		}
+		items := b.upsertRecent(item, false)
 		writeJSON(w, http.StatusOK, items)
 		return
 	}
@@ -439,6 +655,22 @@ func (b *backend) handleSessionGet(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, sessionState{})
 		return
 	}
+	if st.ActiveIsDisk && st.ActivePath != "" {
+		if _, err := os.Stat(st.ActivePath); err != nil {
+			if st.FileIndex != 0 {
+				if newPath, ok := resolvePathByFileID(st.ActivePath, st.VolumeSerial, st.FileIndex); ok {
+					if _, err2 := os.Stat(newPath); err2 == nil {
+						oldPath := st.ActivePath
+						st.ActivePath = newPath
+						st.ActiveName = filepath.Base(newPath)
+						b.reconcileRename(oldPath, newPath, fileIdentity{VolumeSerial: st.VolumeSerial, FileIndex: st.FileIndex})
+					}
+				}
+			}
+		} else if st.FileIndex != 0 {
+			b.rememberFileID(st.ActivePath, fileIdentity{VolumeSerial: st.VolumeSerial, FileIndex: st.FileIndex})
+		}
+	}
 	writeJSON(w, http.StatusOK, st)
 }
 
@@ -485,6 +717,13 @@ func (b *backend) handleSessionPost(w http.ResponseWriter, r *http.Request) {
 			Mode:          req.Mode,
 			Watching:      req.Watching,
 			ScrollTop:     req.ScrollTop,
+		}
+		if st.ActiveIsDisk && st.ActivePath != "" {
+			if fid, ok := getFileIdentity(st.ActivePath); ok {
+				st.VolumeSerial = fid.VolumeSerial
+				st.FileIndex = fid.FileIndex
+				b.rememberFileID(st.ActivePath, fid)
+			}
 		}
 	}
 	data, err := json.Marshal(st)

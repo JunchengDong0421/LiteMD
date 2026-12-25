@@ -138,6 +138,8 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: 
 }
 .recent-item:hover { background: var(--accent-soft); }
 .recent-item.active { background: var(--accent-soft); border-color: var(--accent); }
+.recent-item.missing { opacity: 0.6; }
+.recent-item.missing .recent-meta { color: #cf222e; }
 .recent-info { flex: 1 1 auto; min-width: 0; }
 .recent-name { font-size: 13px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recent-item.active .recent-name { color: var(--accent); font-weight: 600; }

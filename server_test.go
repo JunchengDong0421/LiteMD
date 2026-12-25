@@ -193,3 +193,133 @@ func TestBackendEndpoints(t *testing.T) {
 		t.Fatalf("big session mismatch: name=%s contentLen=%d scroll=%d", gotBig.ActiveName, len(gotBig.ActiveContent), gotBig.ScrollTop)
 	}
 }
+
+func TestRenameTrackingByFileID(t *testing.T) {
+	dataDir := t.TempDir()
+	workDir := t.TempDir()
+	oldPath := filepath.Join(workDir, "draft_v1.md")
+	if err := os.WriteFile(oldPath, []byte("# Draft V1"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	b1, err := startBackend(dataDir)
+	if err != nil {
+		t.Fatalf("startBackend 1: %v", err)
+	}
+	doReq := func(b *backend, method, path string, body []byte) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, b.BaseURL()+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("X-LiteMD-Token", b.token)
+		if len(body) > 0 {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do %s %s: %v", method, path, err)
+		}
+		return r
+	}
+
+	// Open file and save session while app is running
+	r := doReq(b1, http.MethodGet, "api/open?path="+url.QueryEscape(oldPath), nil)
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("open oldPath status = %d", r.StatusCode)
+	}
+	watchTrue := true
+	sp, _ := json.Marshal(sessionState{ActivePath: oldPath, ActiveName: "draft_v1.md", ActiveIsDisk: true, Mode: "read", Watching: &watchTrue})
+	r = doReq(b1, http.MethodPost, "api/session", sp)
+	r.Body.Close()
+
+	// Simulate closing app, then renaming file externally
+	b1.Close()
+	renamedPath := filepath.Join(workDir, "final_v2.md")
+	if err := os.Rename(oldPath, renamedPath); err != nil {
+		t.Fatalf("Rename while closed: %v", err)
+	}
+
+	// Restart backend with same dataDir and verify recent + session self-heal
+	b2, err := startBackend(dataDir)
+	if err != nil {
+		t.Fatalf("startBackend 2: %v", err)
+	}
+	defer b2.Close()
+
+	r = doReq(b2, http.MethodGet, "api/recent", nil)
+	var rec []recentItem
+	if err := json.UnmarshalRead(r.Body, &rec); err != nil {
+		t.Fatalf("decode recent: %v", err)
+	}
+	r.Body.Close()
+	if len(rec) != 1 || rec[0].Name != "final_v2.md" || !strings.EqualFold(rec[0].Path, renamedPath) || rec[0].Missing {
+		t.Fatalf("recent after closed rename = %+v, want final_v2.md", rec)
+	}
+
+	r = doReq(b2, http.MethodGet, "api/session", nil)
+	var sess sessionState
+	if err := json.UnmarshalRead(r.Body, &sess); err != nil {
+		t.Fatalf("decode session: %v", err)
+	}
+	r.Body.Close()
+	if sess.ActiveName != "final_v2.md" || !strings.EqualFold(sess.ActivePath, renamedPath) {
+		t.Fatalf("session after closed rename = %+v, want final_v2.md", sess)
+	}
+
+	// Simulate renaming & moving file to a subfolder WHILE app is open
+	subDir := filepath.Join(workDir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	movedPath := filepath.Join(subDir, "moved_v3.md")
+	if err := os.Rename(renamedPath, movedPath); err != nil {
+		t.Fatalf("Rename while open: %v", err)
+	}
+
+	r = doReq(b2, http.MethodGet, "api/stat?path="+url.QueryEscape(renamedPath), nil)
+	var st map[string]any
+	if err := json.UnmarshalRead(r.Body, &st); err != nil {
+		t.Fatalf("decode stat: %v", err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK || st["renamed"] != true || st["name"] != "moved_v3.md" {
+		t.Fatalf("stat after open rename = (%d) %+v, want renamed=true moved_v3.md", r.StatusCode, st)
+	}
+
+	// Rename again and verify POST /api/save with stale path writes to the new file without creating a zombie file
+	finalPath := filepath.Join(subDir, "saved_v4.md")
+	if err := os.Rename(movedPath, finalPath); err != nil {
+		t.Fatalf("Rename before save: %v", err)
+	}
+	saveReq, _ := json.Marshal(map[string]string{"path": movedPath, "content": "# Saved To New Name"})
+	r = doReq(b2, http.MethodPost, "api/save", saveReq)
+	var saveResp map[string]any
+	if err := json.UnmarshalRead(r.Body, &saveResp); err != nil {
+		t.Fatalf("decode save: %v", err)
+	}
+	r.Body.Close()
+	if saveResp["renamed"] != true || saveResp["name"] != "saved_v4.md" {
+		t.Fatalf("save after rename = %+v, want renamed=true saved_v4.md", saveResp)
+	}
+	if _, err := os.Stat(movedPath); !os.IsNotExist(err) {
+		t.Fatalf("zombie file should not exist at %s", movedPath)
+	}
+	gotBytes, _ := os.ReadFile(finalPath)
+	if string(gotBytes) != "# Saved To New Name" {
+		t.Fatalf("final file content = %q", string(gotBytes))
+	}
+
+	// Delete file and verify recent marks Missing=true
+	if err := os.Remove(finalPath); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	r = doReq(b2, http.MethodGet, "api/recent", nil)
+	rec = nil
+	_ = json.UnmarshalRead(r.Body, &rec)
+	r.Body.Close()
+	if len(rec) != 1 || !rec[0].Missing {
+		t.Fatalf("recent after delete = %+v, want Missing=true", rec)
+	}
+}

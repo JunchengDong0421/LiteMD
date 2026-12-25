@@ -445,7 +445,7 @@
       const id = it.id || it.path;
       const activeKey = NATIVE ? (state.nativePath || state.filePath) : state.filePath;
       const row = document.createElement("div");
-      row.className = "recent-item" + (id === activeKey ? " active" : "");
+      row.className = "recent-item" + (id === activeKey ? " active" : "") + (NATIVE && it.missing ? " missing" : "");
       row.title = it.path;
       const info = document.createElement("div");
       info.className = "recent-info";
@@ -455,7 +455,7 @@
       const meta = document.createElement("div");
       meta.className = "recent-meta";
       const kb = ((it.size || 0) / 1024).toFixed(1) + " KB";
-      const tag = (NATIVE && isRealDiskPath(it)) ? " · 实时文件" : (it.content ? " · 缓存快照" : " · 未缓存");
+      const tag = (NATIVE && it.missing) ? " · 文件已失效" : ((NATIVE && isRealDiskPath(it)) ? " · 实时文件" : (it.content ? " · 缓存快照" : " · 未缓存"));
       meta.textContent = formatTimeAgo(it.openedAt) + " · " + kb + tag;
       info.appendChild(nm);
       info.appendChild(meta);
@@ -523,7 +523,12 @@
         return;
       }
       await loadText(data.content, data.name, data.path, null, { lastModified: data.mtime, size: data.size }, { nativePath: data.path, restoreScroll: restoreScroll || 0 });
-      showToast("已打开 " + data.name);
+      if (data.renamed) {
+        syncNativeRecent();
+        showToast("已自动追踪至新文件名 " + data.name);
+      } else {
+        showToast("已打开 " + data.name);
+      }
     } catch (err) {
       showToast("读取本地文件失败: " + err.message);
     }
@@ -645,7 +650,10 @@
     $("panelToc").classList.toggle("active", tab === "toc");
     $("panelFiles").classList.toggle("active", tab === "files");
     $("panelRecent").classList.toggle("active", tab === "recent");
-    if (tab === "recent") renderRecent();
+    if (tab === "recent") {
+      if (NATIVE) syncNativeRecent();
+      else renderRecent();
+    }
   }
 
   function setMode(mode) {
@@ -714,6 +722,46 @@
     }
   }
 
+  async function checkNativeFileChange(allowContentReload) {
+    if (!NATIVE || !state.nativePath) return;
+    try {
+      const r = await nativeFetch("/api/stat?path=" + encodeURIComponent(state.nativePath));
+      const st = await r.json();
+      if (r.ok) {
+        if (st.renamed && st.path) {
+          state.nativePath = st.path;
+          state.filePath = st.path;
+          state.fileName = st.name;
+          state.watchAlerted = false;
+          hideStaleBanner();
+          updateHeader();
+          syncNativeRecent();
+          saveSession();
+          showToast("检测到文件已重命名为 " + st.name);
+        }
+        if (allowContentReload && !state.dirty && (st.mtime !== state.lastModified || st.size !== state.lastSize)) {
+          const r2 = await nativeFetch("/api/open?path=" + encodeURIComponent(state.nativePath));
+          const d = await r2.json();
+          if (r2.ok && d.kind === "file") {
+            state.lastModified = d.mtime;
+            state.lastSize = d.size;
+            if (d.content !== state.text) {
+              state.text = d.content;
+              $("editor").value = d.content;
+              renderDoc(true);
+              recordRecent(state.fileName, state.filePath, d.content, $("previewPane").scrollTop);
+              showToast("文件已自动刷新");
+            }
+          }
+        }
+      } else if (r.status === 404 && st && st.missing && !state.watchAlerted) {
+        state.watchAlerted = true;
+        showStaleBanner("「" + state.fileName + "」已被删除或跨盘移动（原路径已失效），仍可继续阅读或按 Ctrl+S 另存。");
+        syncNativeRecent();
+      }
+    } catch (_) {}
+  }
+
   function toggleWatch(force) {
     state.watching = typeof force === "boolean" ? force : !state.watching;
     clearInterval(state.watchTimer);
@@ -728,29 +776,11 @@
         showToast("已开启变更检测（纯单文件受浏览器沙箱限制，外部修改后会提示一键重载）");
       }
       state.watchTimer = setInterval(async () => {
-        if (state.dirty) return;
         if (NATIVE && state.nativePath) {
-          try {
-            const r = await nativeFetch("/api/stat?path=" + encodeURIComponent(state.nativePath));
-            const st = await r.json();
-            if (r.ok && (st.mtime !== state.lastModified || st.size !== state.lastSize)) {
-              const r2 = await nativeFetch("/api/open?path=" + encodeURIComponent(state.nativePath));
-              const d = await r2.json();
-              if (r2.ok && d.kind === "file") {
-                state.lastModified = d.mtime;
-                state.lastSize = d.size;
-                if (d.content !== state.text) {
-                  state.text = d.content;
-                  $("editor").value = d.content;
-                  renderDoc(true);
-                  recordRecent(state.fileName, state.filePath, d.content, $("previewPane").scrollTop);
-                  showToast("文件已自动刷新");
-                }
-              }
-            }
-          } catch (_) {}
+          await checkNativeFileChange(true);
           return;
         }
+        if (state.dirty) return;
         if (state.fileHandle) {
           try {
             const file = await state.fileHandle.getFile();
@@ -797,11 +827,18 @@
         });
         const data = await res.json();
         if (!res.ok || data.error) throw new Error(data.error || res.status);
+        if (data.renamed && data.path) {
+          state.nativePath = data.path;
+          state.filePath = data.path;
+          state.fileName = data.name;
+          syncNativeRecent();
+          saveSession();
+        }
         state.lastModified = data.mtime;
         state.lastSize = data.size;
         state.dirty = false;
         updateHeader();
-        showToast("已保存到 " + state.fileName);
+        showToast((data.renamed ? "已保存到重命名后的 " : "已保存到 ") + state.fileName);
         return;
       } catch (err) {
         showToast("保存失败: " + err.message);
@@ -896,6 +933,7 @@
     });
     window.addEventListener("click", (e) => { if (!e.target.closest("#ctxMenu")) hideCtxMenu(); });
     window.addEventListener("blur", hideCtxMenu);
+    window.addEventListener("focus", () => { if (NATIVE && state.nativePath) checkNativeFileChange(state.watching); });
     window.addEventListener("keydown", (e) => { if (e.key === "Escape") hideCtxMenu(); });
     document.querySelectorAll(".seg-btn").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
     document.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
