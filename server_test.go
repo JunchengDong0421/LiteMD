@@ -136,8 +136,13 @@ func TestBackendEndpoints(t *testing.T) {
 	// file:/// URI resolution
 	fileURI := "file:///" + strings.ReplaceAll(mdPath, `\`, "/")
 	resolved, err := resolveLocalPath(fileURI, "")
-	if err != nil || !strings.EqualFold(resolved, mdPath) {
-		t.Fatalf("resolveLocalPath(%q) = %q, %v; want %q", fileURI, resolved, err, mdPath)
+	if err != nil {
+		t.Fatalf("resolveLocalPath(%q) err = %v", fileURI, err)
+	}
+	stRes, err1 := os.Stat(resolved)
+	stOrig, err2 := os.Stat(mdPath)
+	if err1 != nil || err2 != nil || !os.SameFile(stRes, stOrig) {
+		t.Fatalf("resolveLocalPath(%q) = %q, not same file as %q", fileURI, resolved, mdPath)
 	}
 
 	// Session state persistence (active file, mode, watching, scrollTop)
