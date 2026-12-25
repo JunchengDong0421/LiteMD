@@ -176,7 +176,14 @@ func resolveLocalPath(raw, base string) (string, error) {
 	if !filepath.IsAbs(s) && base != "" {
 		s = filepath.Join(filepath.Dir(base), s)
 	}
-	return filepath.Abs(s)
+	abs, err := filepath.Abs(s)
+	if err != nil {
+		return "", err
+	}
+	if canonical, err := filepath.EvalSymlinks(abs); err == nil {
+		return canonical, nil
+	}
+	return abs, nil
 }
 
 func (b *backend) handleIndex(w http.ResponseWriter, _ *http.Request) {

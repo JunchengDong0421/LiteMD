@@ -281,11 +281,11 @@ func TestRenameTrackingByFileID(t *testing.T) {
 		t.Fatalf("MkdirAll: %v", err)
 	}
 	movedPath := filepath.Join(subDir, "moved_v3.md")
-	if err := os.Rename(renamedPath, movedPath); err != nil {
+	if err := os.Rename(sess.ActivePath, movedPath); err != nil {
 		t.Fatalf("Rename while open: %v", err)
 	}
 
-	r = doReq(b2, http.MethodGet, "api/stat?path="+url.QueryEscape(renamedPath), nil)
+	r = doReq(b2, http.MethodGet, "api/stat?path="+url.QueryEscape(sess.ActivePath), nil)
 	var st map[string]any
 	if err := json.UnmarshalRead(r.Body, &st); err != nil {
 		t.Fatalf("decode stat: %v", err)
@@ -294,13 +294,14 @@ func TestRenameTrackingByFileID(t *testing.T) {
 	if r.StatusCode != http.StatusOK || st["renamed"] != true || st["name"] != "moved_v3.md" {
 		t.Fatalf("stat after open rename = (%d) %+v, want renamed=true moved_v3.md", r.StatusCode, st)
 	}
+	movedCanonical := st["path"].(string)
 
 	// Rename again and verify POST /api/save with stale path writes to the new file without creating a zombie file
 	finalPath := filepath.Join(subDir, "saved_v4.md")
-	if err := os.Rename(movedPath, finalPath); err != nil {
+	if err := os.Rename(movedCanonical, finalPath); err != nil {
 		t.Fatalf("Rename before save: %v", err)
 	}
-	saveReq, _ := json.Marshal(map[string]string{"path": movedPath, "content": "# Saved To New Name"})
+	saveReq, _ := json.Marshal(map[string]string{"path": movedCanonical, "content": "# Saved To New Name"})
 	r = doReq(b2, http.MethodPost, "api/save", saveReq)
 	var saveResp map[string]any
 	if err := json.UnmarshalRead(r.Body, &saveResp); err != nil {
